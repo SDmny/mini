@@ -103,7 +103,6 @@
         <rect id="gridBigFill" width="100" height="100" fill="url(#gridSmall)"/>
         <path id="gridBigPath" d="M100 0 L0 0 0 100" fill="none" stroke="#a39d91" stroke-width="1"/>
       </pattern>
-      <clipPath id="roomClip"><polygon id="roomClipPoly"/></clipPath>
     </defs>
     <g id="world"></g>
   </svg>
@@ -128,7 +127,8 @@ const side = document.getElementById('side');
 function defaultState() {
   return {
     cell: 10,                         // cm por cuadro pequeño
-    room: [{x:0,y:0},{x:400,y:0},{x:400,y:350},{x:0,y:350}],
+    rooms: [{ id: 'r1', name: 'Cuarto', pts: [{x:0,y:0},{x:400,y:0},{x:400,y:350},{x:0,y:350}] }],
+    cur: 'r1',                        // habitación que se edita con "Forma del cuarto"
     lines: [],                        // límites {id,x1,y1,x2,y2, cx,cy opcional = curva}
     halves: {},                       // azulejos a medias: "col,fila" -> 1 vertical, 2 horizontal, 3 ambas
     items: [
@@ -144,27 +144,35 @@ let view = { zoom: 1.4, ox: 60, oy: 60 };   // px por cm, desplazamiento en px
 let tool = 'select';
 let sel = null;          // {type:'item'|'line', id}
 let drawingRoom = null;  // lista de puntos mientras se redibuja el contorno
+let drawMode = 'redraw'; // 'redraw' = rehacer la habitación actual, 'new' = agregar otra
 let drag = null;         // operación de arrastre en curso
 let hover = null;        // punto bajo el cursor (para vista previa)
 let undoStack = [], redoStack = [];
 
 function load() {
-  try { const s = JSON.parse(localStorage.getItem(STORE_KEY)); if (s && s.room && s.items) return normalize(s); } catch (e) {}
+  try { const s = JSON.parse(localStorage.getItem(STORE_KEY)); if (s && (s.room || s.rooms) && s.items) return normalize(s); } catch (e) {}
   return null;
 }
 function normalize(s) {
   s.cell = +s.cell || 10;
+  if (!Array.isArray(s.rooms)) s.rooms = [{ id: 'r1', name: 'Cuarto', pts: s.room || [] }];   // planos de antes: un solo cuarto
+  delete s.room;
+  s.rooms = s.rooms.filter(r => r && Array.isArray(r.pts)).map(r => ({ id: r.id || uid(), name: r.name ?? '', pts: r.pts }));
+  if (!s.rooms.length) s.rooms = defaultState().rooms;
+  if (!s.rooms.some(r => r.id === s.cur)) s.cur = s.rooms[0].id;
   s.halves = (s.halves && typeof s.halves === 'object') ? s.halves : {};
   s.lines = (s.lines || []).map(l => ({id: l.id || uid(), ...l}));
   s.items = s.items.map(i => ({id: i.id || uid(), color: COLORS[0], name: 'Mueble', ...i}));
   for (const i of s.items) if (i.shape) { if (i.shape === 'ellipse') i.round = Math.min(i.w, i.h) / 2; delete i.shape; }
   return s;
 }
+function curRoom() { return state.rooms.find(r => r.id === state.cur) || state.rooms[0]; }
+function allRoomSegs(skipRoom) { const segs = []; for (const r of state.rooms) if (r.id !== skipRoom) for (let i = 0; i < r.pts.length; i++) segs.push([r.pts[i], r.pts[(i + 1) % r.pts.length]]); return segs; }
 function save() { try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch (e) {} }
 function snapshot() { undoStack.push(JSON.stringify(state)); if (undoStack.length > 200) undoStack.shift(); redoStack = []; }
 function undo() { if (!undoStack.length) return; redoStack.push(JSON.stringify(state)); state = JSON.parse(undoStack.pop()); afterHistory(); }
 function redo() { if (!redoStack.length) return; undoStack.push(JSON.stringify(state)); state = JSON.parse(redoStack.pop()); afterHistory(); }
-function afterHistory() { if (sel && !findSel()) sel = null; save(); render(); renderSide(); }
+function afterHistory() { state = normalize(state); if (sel && !findSel()) sel = null; save(); render(); renderSide(); }
 function commit() { save(); render(); renderSide(); }
 
 // ---------- Geometría ----------
@@ -233,8 +241,7 @@ function curveLen(l) { const p = curvePts(l, 48); let s = 0; for (let i = 1; i <
 function curveHitsPoly(l, poly) { const p = curvePts(l); for (let i = 1; i < p.length; i++) if (satOverlap([p[i - 1], p[i]], poly)) return true; return false; }
 // Segmentos de paredes y límites, para que el imán pegue los muebles a ellos.
 function wallSegs() {
-  const segs = [], room = state.room;
-  for (let i = 0; i < room.length; i++) segs.push([room[i], room[(i + 1) % room.length]]);
+  const segs = allRoomSegs();
   for (const l of state.lines) { const p = curvePts(l); for (let i = 1; i < p.length; i++) segs.push([p[i - 1], p[i]]); }
   return segs;
 }
@@ -253,15 +260,16 @@ function snapItem(r, alt, it) {
   }
   return { x: wx !== null ? r3(r.x + wx) : g.x, y: wy !== null ? r3(r.y + wy) : g.y };
 }
+// Esquinas de habitaciones: se pegan a esquinas y paredes de las otras habitaciones (y a límites).
+function snapRoomPt(p, alt, from, skipRoom) { return snapLimitPt(p, alt, null, from, skipRoom); }
 // Extremos de un límite: se pegan a una esquina o pared del cuarto (o a otro límite) si están cerca.
 // Con "from" (Shift) el punto solo se desliza en línea recta desde ese punto.
-function snapLimitPt(p, alt, skipId, from) {
+function snapLimitPt(p, alt, skipId, from, skipRoom) {
   let q = snapPt(p, alt); if (from) q = ortho(from, q);
   if (!snapOn() || alt) return q;
-  const T = 14 / view.zoom, room = state.room;
-  for (const c of room) if (Math.hypot(c.x - p.x, c.y - p.y) < T && (!from || c.x === from.x || c.y === from.y)) return { x: c.x, y: c.y };
-  const segs = [];
-  for (let i = 0; i < room.length; i++) segs.push([room[i], room[(i + 1) % room.length]]);
+  const T = 14 / view.zoom;
+  for (const c of state.rooms.filter(r => r.id !== skipRoom).flatMap(r => r.pts)) if (Math.hypot(c.x - p.x, c.y - p.y) < T && (!from || c.x === from.x || c.y === from.y)) return { x: c.x, y: c.y };
+  const segs = allRoomSegs(skipRoom);
   for (const l of state.lines) if (l.id !== skipId) { const c = curvePts(l); for (let i = 1; i < c.length; i++) segs.push([c[i - 1], c[i]]); }
   let best = null, bd = T;
   for (const [a, b] of segs) {
@@ -315,15 +323,12 @@ function polyArea(poly) { let s = 0; for (let i = 0; i < poly.length; i++) { con
 // Problemas de cada mueble: fuera del cuarto, cruza un límite, choca con otro.
 function problems() {
   const res = {};
-  const room = state.room, polys = new Map(state.items.map(i => [i, itemPoly(i)]));
+  const rooms = state.rooms.map(r => r.pts).filter(r => r.length >= 3), polys = new Map(state.items.map(i => [i, itemPoly(i)]));
+  const insideRoom = (poly, room) => poly.every(c => inOrOnPoly(c, room)) && !room.some((a, i) => satOverlap([a, room[(i + 1) % room.length]], poly));
   for (const it of state.items) {
     const msgs = [];
     const poly = polys.get(it);
-    if (room.length >= 3) {
-      let out = poly.some(c => !inOrOnPoly(c, room));
-      if (!out) for (let i = 0; i < room.length && !out; i++) if (satOverlap([room[i], room[(i + 1) % room.length]], poly)) out = true;
-      if (out) msgs.push('se sale del cuarto');
-    }
+    if (rooms.length && !rooms.some(r => insideRoom(poly, r))) msgs.push(state.rooms.length > 1 ? 'no queda dentro de una habitación' : 'se sale del cuarto');
     if (state.lines.some(l => curveHitsPoly(l, poly))) msgs.push('cruza un límite');
     const hits = state.items.filter(o => o !== it && satOverlap(poly, polys.get(o))).map(o => o.name || 'otro mueble');
     if (hits.length) msgs.push('choca con ' + hits.join(', '));
@@ -359,17 +364,21 @@ function render() {
   // Cuadrícula de fondo (área amplia)
   el('rect', { x: -5000, y: -5000, width: 10000, height: 10000, fill: 'url(#gridBig)' }, world);
 
-  // Cuarto
-  const room = state.room;
-  if (room.length >= 3 && !drawingRoom) {
-    const pts = room.map(p => `${p.x},${p.y}`).join(' ');
-    document.getElementById('roomClipPoly').setAttribute('points', pts);
-    // atenuar lo de afuera
-    const mask = el('path', { d: `M-5000 -5000 H5000 V5000 H-5000 Z M${room.map(p => `${p.x} ${p.y}`).join(' L')} Z`, fill: 'rgba(80,70,60,.18)', 'fill-rule': 'evenodd' }, world);
+  // Habitaciones
+  const room = curRoom().pts;
+  const shown = state.rooms.filter(r => r.pts.length >= 3 && !(drawingRoom && drawMode === 'redraw' && r.id === state.cur));
+  if (shown.length) {   // atenuar lo de afuera
+    const mask = el('path', { d: 'M-5000 -5000 H5000 V5000 H-5000 Z ' + shown.map(r => `M${r.pts.map(p => `${p.x} ${p.y}`).join(' L')} Z`).join(' '), fill: 'rgba(80,70,60,.18)', 'fill-rule': 'evenodd' }, world);
     mask.style.pointerEvents = 'none';
-    el('polygon', { points: pts, fill: 'rgba(255,253,245,.35)', stroke: 'none' }, world).style.pointerEvents = 'none';
+  }
+  for (const R of shown) {
+    const rm = R.pts, pts = rm.map(p => `${p.x},${p.y}`).join(' ');
+    const isCur = tool === 'room' && state.rooms.length > 1 && R.id === state.cur;
+    const fillP = el('polygon', { points: pts, fill: isCur ? 'rgba(47,111,222,.07)' : 'rgba(255,253,245,.35)', stroke: 'none' }, world);
+    if (tool === 'room' && !drawingRoom) { fillP.dataset.room = R.id; fillP.style.cursor = R.id === state.cur ? '' : 'pointer'; } else fillP.style.pointerEvents = 'none';
     el('polygon', { points: pts, fill: 'none', stroke: '#333', 'stroke-width': px(5), 'stroke-linejoin': 'round' }, world).style.pointerEvents = 'none';
     // medidas de cada pared
+    const room = rm;
     for (let i = 0; i < room.length; i++) {
       const a = room[i], b = room[(i + 1) % room.length];
       const len = Math.hypot(b.x - a.x, b.y - a.y); if (len < 1) continue;
@@ -450,6 +459,17 @@ function render() {
     }
   }
 
+  // Etiquetas de habitaciones (solo si hay varias): pastilla pequeña en la esquina superior izquierda
+  if (state.rooms.length > 1) for (const R of shown) {
+    if (!R.name) continue;
+    const tl = R.pts.reduce((a, q) => (q.y < a.y - 0.5 || (Math.abs(q.y - a.y) <= 0.5 && q.x < a.x)) ? q : a);
+    const g = el('g', {}, world); g.style.pointerEvents = 'none';
+    const t = el('text', { x: tl.x + px(16), y: tl.y + px(19), 'font-size': px(11.5), 'dominant-baseline': 'middle', fill: '#fff', 'font-weight': 600 }, g);
+    t.textContent = R.name;
+    const w = t.getComputedTextLength ? t.getComputedTextLength() : R.name.length * px(7);
+    g.insertBefore(el('rect', { x: tl.x + px(9), y: tl.y + px(10), width: w + px(14), height: px(18), rx: px(9), fill: R.id === state.cur && tool === 'room' ? '#2f6fde' : 'rgba(60,55,48,.78)' }), t);
+  }
+
   // Edición del contorno
   if (tool === 'room') {
     if (drawingRoom) {
@@ -508,8 +528,8 @@ function updateHint() {
     select: 'Arrastra un mueble para moverlo (con Shift solo en horizontal o vertical), usa los cuadritos para cambiar su tamaño (Shift en una esquina conserva la proporción) y el círculo de arriba para girarlo (Shift = de 15 en 15; también [ y ]). Doble clic para renombrar. Supr borra, R gira, Ctrl+D duplica. Rueda = zoom, espacio o clic central + arrastrar = mover la vista.',
     rect: 'Haz clic y arrastra para dibujar un mueble. Luego ponle nombre en el panel derecho.',
     room: drawingRoom
-      ? 'Haz clic para poner cada esquina. Clic en el punto azul (o Enter) para cerrar la forma. Esc cancela. Mantén Shift para líneas rectas.'
-      : 'Arrastra las esquinas para cambiar la forma. Clic sobre una pared agrega una esquina; doble clic o clic derecho en una esquina la borra.',
+      ? 'Haz clic para poner cada esquina (se pegan a las esquinas y paredes de otras habitaciones). Clic en el punto azul (o Enter) para cerrar la forma. Esc cancela. Mantén Shift para líneas rectas.'
+      : 'Arrastra las esquinas para cambiar la forma; arrastra desde una pared para crear una esquina nueva. Clic derecho en una esquina la borra. Clic en el fondo (o en una esquina o pared) empieza una habitación nueva desde ahí; clic dentro de otra habitación para editarla.',
     half: 'Haz clic en un azulejo para marcarlo a medias: 1 clic = mitad vertical, 2 = mitad horizontal, 3 = ambas, 4 = quitar. El imán también se pegará a esa línea central, solo en ese azulejo.',
     line: 'Arrastra para dibujar un límite (por ejemplo, la puerta o hasta dónde puedes usar). Shift = recto horizontal/vertical. Los extremos se pegan a las paredes. Para curvarlo, selecciónalo con Mover y arrastra el punto del centro.',
   };
@@ -539,11 +559,15 @@ function renderSide() {
     h += `<h2>Límite</h2><p class="muted">Largo: ${fmtLen(curveLen(s))}. Arrastra sus extremos para ajustarlo y el punto del centro para curvarlo.</p>
       <div class="btns">${isCurve(s) ? '<button id="lStraight">Hacer recto</button>' : ''}<button id="lDel" class="danger">Borrar límite</button></div>`;
   }
-  h += `<h2>Cuarto</h2>
-    <p class="muted">Área: <b>${(polyArea(state.room) / 10000).toFixed(2)} m²</b> · ${state.room.length} esquinas</p>
-    <div class="row"><label>Ancho (cm)</label><input type="number" id="rW" value="${roomBox().w}"></div>
-    <div class="row"><label>Largo (cm)</label><input type="number" id="rH" value="${roomBox().h}"></div>
-    <div class="btns"><button id="rRect">Hacer rectangular</button><button id="rRedraw">Dibujar forma nueva</button></div>
+  const cr = curRoom(), many = state.rooms.length > 1;
+  const m2 = pts => (polyArea(pts) / 10000).toFixed(2) + ' m²';
+  h += `<h2>${many ? `Habitaciones (${state.rooms.length})` : 'Cuarto'}</h2>`;
+  if (many) h += `<ul class="list">` + state.rooms.map(r => `<li data-room="${r.id}" class="${r.id === cr.id ? 'sel' : ''}"><span>${esc(r.name || 'Sin nombre')}</span><small>${m2(r.pts)}</small></li>`).join('') + `</ul>
+    <p class="muted">Total: <b>${(state.rooms.reduce((t, r) => t + polyArea(r.pts), 0) / 10000).toFixed(2)} m²</b></p>
+    <div class="row"><label>Nombre</label><input type="text" id="rName" value="${esc(cr.name)}"></div>`;
+  h += `<p class="muted">${many ? 'Esta habitación: ' : ''}Área: <b>${m2(cr.pts)}</b> · ${cr.pts.length} esquinas</p>
+    ${many ? '<div class="btns"><button id="rDel" class="danger">Borrar habitación</button></div>' : ''}
+    <p class="muted">Para otra habitación: herramienta “Forma del cuarto” y clic en el fondo.</p>
     <div class="row"><label>Cuadro</label><input type="number" id="cell" min="1" value="${state.cell}"><span class="muted">cm</span></div>`;
   h += `<h2>Muebles (${state.items.length})</h2><ul class="list">` +
     state.items.map(i => `<li data-id="${i.id}" class="${sel && sel.id === i.id ? 'sel' : ''} ${probs[i.id] ? 'bad' : ''}"><i style="background:${i.color}"></i><span>${esc(i.name || 'Sin nombre')}${probs[i.id] ? ' (!)' : ''}</span><small>${fmtNum(i.w)}×${fmtNum(i.h)}</small></li>`).join('') +
@@ -559,7 +583,7 @@ function renderSide() {
 }
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 function roomBox() {
-  const xs = state.room.map(p => p.x), ys = state.room.map(p => p.y);
+  const all = state.rooms.flatMap(r => r.pts), xs = all.map(p => p.x), ys = all.map(p => p.y);
   return { x: Math.min(...xs), y: Math.min(...ys), w: Math.round(Math.max(...xs) - Math.min(...xs)), h: Math.round(Math.max(...ys) - Math.min(...ys)) };
 }
 function bindSide(s) {
@@ -580,13 +604,11 @@ function bindSide(s) {
     on('pFront', 'click', () => { snapshot(); state.items = state.items.filter(i => i !== s).concat(s); commit(); });
   }
   if (s && sel.type === 'line') { on('lDel', 'click', deleteSel); on('lStraight', 'click', () => { snapshot(); delete s.cx; delete s.cy; commit(); }); }
-  on('rRect', 'click', () => {
-    const w = +$('rW').value, hh = +$('rH').value; if (!(w > 0 && hh > 0)) return;
-    snapshot(); state.room = [{x:0,y:0},{x:w,y:0},{x:w,y:hh},{x:0,y:hh}]; commit(); fitView();
-  });
-  on('rRedraw', 'click', () => { setTool('room'); drawingRoom = []; render(); });
+  on('rDel', 'click', () => { if (state.rooms.length < 2) return; snapshot(); state.rooms = state.rooms.filter(r => r.id !== state.cur); state.cur = state.rooms[0].id; commit(); });
+  live('rName', v => { curRoom().name = v; });
+  side.querySelectorAll('li[data-room]').forEach(li => li.addEventListener('click', () => { state.cur = li.dataset.room; save(); if (tool !== 'room') setTool('room'); else render(); renderSide(); }));
   live('cell', v => { if (+v >= 1) state.cell = +v; });
-  side.querySelectorAll('ul.list li').forEach(li => li.addEventListener('click', () => { sel = { type: 'item', id: li.dataset.id }; if (tool !== 'select') setTool('select'); render(); renderSide(); }));
+  side.querySelectorAll('ul.list li[data-id]').forEach(li => li.addEventListener('click', () => { sel = { type: 'item', id: li.dataset.id }; if (tool !== 'select') setTool('select'); render(); renderSide(); }));
   on('hClear', 'click', () => { snapshot(); state.halves = {}; commit(); });
   on('lClear', 'click', () => { snapshot(); state.lines = []; if (sel && sel.type === 'line') sel = null; commit(); });
   on('reset', 'click', e => {
@@ -679,24 +701,25 @@ svg.addEventListener('pointerdown', e => {
   }
   if (tool === 'room') {
     if (drawingRoom) {
-      let q = snapPt(p, alt);
-      if (e.shiftKey && drawingRoom.length) q = ortho(drawingRoom[drawingRoom.length - 1], q);
+      const q = snapRoomPt(p, alt, e.shiftKey && drawingRoom.length ? drawingRoom[drawingRoom.length - 1] : null);
       const f = drawingRoom[0];
       if (f && drawingRoom.length >= 3 && Math.hypot(q.x - f.x, q.y - f.y) * view.zoom < 12) { finishRoom(); return; }
       const last = drawingRoom[drawingRoom.length - 1];
       if (!last || last.x !== q.x || last.y !== q.y) drawingRoom.push(q);
       render(); return;
     }
+    // Esquina o pared de la habitación actual: arrastrar = mover esquina / crear una nueva en la pared;
+    // clic sin arrastrar = empezar una habitación nueva desde ahí (así se pueden pegar habitaciones).
     if (t.dataset.vtx !== undefined) {
-      if (dbl) { removeVertex(+t.dataset.vtx); return; }
-      snapshot(); drag = { kind: 'vtx', i: +t.dataset.vtx }; return;
+      const i = +t.dataset.vtx;
+      drag = { kind: 'vtx', i, pending: true, sx: e.clientX, sy: e.clientY, newRoomAt: { ...curRoom().pts[i] } }; return;
     }
     if (t.dataset.edge !== undefined) {
-      const i = +t.dataset.edge; snapshot();
-      state.room.splice(i + 1, 0, snapPt(p, alt));
-      drag = { kind: 'vtx', i: i + 1 }; commit(); return;
+      drag = { kind: 'vtx', edge: +t.dataset.edge, pending: true, sx: e.clientX, sy: e.clientY, newRoomAt: snapRoomPt(p, alt, null, state.cur) }; return;
     }
-    drag = { kind: 'pan', sx: e.clientX, sy: e.clientY, ox: view.ox, oy: view.oy };
+    if (t.dataset.room && t.dataset.room !== state.cur) { state.cur = t.dataset.room; save(); render(); renderSide(); return; }
+    // fondo (fuera de las habitaciones): si es un clic sin arrastrar, empieza una habitación nueva
+    drag = { kind: 'pan', sx: e.clientX, sy: e.clientY, ox: view.ox, oy: view.oy, newRoomAt: t.dataset.room ? null : snapRoomPt(p, alt) };
   }
 });
 
@@ -704,12 +727,20 @@ svg.addEventListener('pointerdown', e => {
 function lockAxis(e, p, start) { if (!e.shiftKey) return null; return Math.abs(p.x - start.x) >= Math.abs(p.y - start.y) ? 'x' : 'y'; }
 function ortho(a, q) { return Math.abs(q.x - a.x) > Math.abs(q.y - a.y) ? { x: q.x, y: a.y } : { x: a.x, y: q.y }; }
 function removeVertex(i) {
-  if (state.room.length <= 3) { flash('El cuarto necesita al menos 3 esquinas.'); return; }
-  snapshot(); state.room.splice(i, 1); commit();
+  const r = curRoom().pts;
+  if (r.length <= 3) { flash('Una habitación necesita al menos 3 esquinas.'); return; }
+  snapshot(); r.splice(i, 1); commit();
 }
+let focusRoomName = false;
+function doFocusRoomName() { if (!focusRoomName) return; focusRoomName = false; const n = document.getElementById('rName'); if (n) { n.focus(); n.select(); } }
 function finishRoom() {
   if (drawingRoom.length < 3) { flash('Pon al menos 3 esquinas.'); return; }
-  snapshot(); state.room = drawingRoom; drawingRoom = null; commit();
+  snapshot();
+  if (drawMode === 'new') { const r = { id: uid(), name: 'Habitación ' + (state.rooms.length + 1), pts: drawingRoom }; state.rooms.push(r); state.cur = r.id; }
+  else curRoom().pts = drawingRoom;
+  drawingRoom = null; drawMode = 'redraw'; commit();
+  // enfocar el nombre al soltar el clic (si se enfoca antes, el navegador le quita el foco); con Enter, de inmediato
+  if (state.rooms.length > 1 && curRoom().name.startsWith('Habitación ')) { focusRoomName = true; setTimeout(doFocusRoomName, 0); }
 }
 // Ayuda desplegable: cerrada por defecto; los avisos se muestran un momento aunque esté cerrada.
 let flashTimer, flashing = false;
@@ -727,9 +758,7 @@ svg.addEventListener('pointermove', e => {
   const p = toWorld(e), alt = e.altKey;
   if (tool === 'half') { const c = state.cell, h = { x: Math.floor(p.x / c) * c, y: Math.floor(p.y / c) * c }; if (!hover || hover.x !== h.x || hover.y !== h.y) { hover = h; if (!drag) render(); } }
   if (tool === 'room' && drawingRoom) {
-    let q = snapPt(p, alt);
-    if (e.shiftKey && drawingRoom.length) q = ortho(drawingRoom[drawingRoom.length - 1], q);
-    hover = q; if (!drag) render();
+    hover = snapRoomPt(p, alt, e.shiftKey && drawingRoom.length ? drawingRoom[drawingRoom.length - 1] : null); if (!drag) render();
   }
   if (!drag) return;
   switch (drag.kind) {
@@ -788,7 +817,12 @@ svg.addEventListener('pointermove', e => {
       render(); return;
     }
     case 'vtx': {
-      state.room[drag.i] = snapPt(p, alt); render(); return;
+      if (drag.pending) {
+        if (Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 4) return;
+        drag.pending = false; snapshot();
+        if (drag.edge !== undefined) { drag.i = drag.edge + 1; curRoom().pts.splice(drag.i, 0, { ...drag.newRoomAt }); }
+      }
+      curRoom().pts[drag.i] = snapRoomPt(p, alt, null, state.cur); render(); return;
     }
     case 'newRect': {
       const b = snapItemPt(p, alt), a = drag.a;
@@ -802,6 +836,7 @@ svg.addEventListener('pointermove', e => {
 });
 
 svg.addEventListener('pointerup', e => {
+  doFocusRoomName();
   if (!drag) return;
   const d = drag; drag = null;
   if (d.kind === 'newRect') {
@@ -824,6 +859,9 @@ svg.addEventListener('pointerup', e => {
     return;
   }
   if ((d.kind === 'move' || d.kind === 'moveLine') && !d.moved) undoStack.pop();
+  if ((d.kind === 'pan' || (d.kind === 'vtx' && d.pending)) && d.newRoomAt && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 4 && tool === 'room' && !drawingRoom) {
+    drawMode = 'new'; drawingRoom = [d.newRoomAt]; hover = null; render(); return;
+  }
   if (d.kind !== 'pan') commit();
   if (d.rename && !d.moved) focusName();   // doble clic sobre un mueble: renombrar
 });
@@ -875,19 +913,20 @@ document.getElementById('redo').onclick = redo;
 document.getElementById('fit').onclick = fitView;
 document.getElementById('snap').onchange = render;
 
-function download(name, blob) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); }
-// Dentro de un marco (vista previa) las descargas están bloqueadas: copiar al portapapeles.
+// Descargas: en un archivo normal, enlace de descarga; dentro de la vista previa de Claude, su función de descargas.
 const inFrame = (() => { try { return window.top !== window; } catch (e) { return true; } })();
-if (inFrame) { document.getElementById('exportPng').hidden = true; document.getElementById('exportJson').textContent = 'Copiar plano'; }
-document.getElementById('exportJson').onclick = () => {
-  const json = JSON.stringify(state, null, 2);
-  if (!inFrame) return download('mi-cuarto.json', new Blob([json], { type: 'application/json' }));
-  navigator.clipboard.writeText(json).then(() => flash('Plano copiado. Pégalo en un archivo .json para guardarlo.'), () => flash('No se pudo copiar.'));
-};
+let frameDl = null;
+if (inFrame && window.claude && typeof window.claude.use === 'function') window.claude.use('downloads').then(n => { frameDl = n; }, () => {});
+function download(name, blob) {
+  if (!inFrame) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); return; }
+  if (!frameDl) { flash('Aquí no se pueden descargar archivos. Abre el index.html del repositorio.'); return; }
+  frameDl.save({ filename: name, data: blob }).catch(err => { if (err && err.code !== 'declined') flash('No se pudo guardar el archivo.'); });
+}
+document.getElementById('exportJson').onclick = () => download('mi-cuarto.json', new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' }));
 document.getElementById('importJson').onclick = () => document.getElementById('fileIn').click();
 document.getElementById('fileIn').onchange = e => {
   const f = e.target.files[0]; if (!f) return;
-  f.text().then(txt => { const s = JSON.parse(txt); if (!s.room || !s.items) throw 0; snapshot(); state = normalize(s); sel = null; commit(); fitView(); })
+  f.text().then(txt => { const s = JSON.parse(txt); if ((!s.room && !s.rooms) || !s.items) throw 0; snapshot(); state = normalize(s); sel = null; commit(); fitView(); })
     .catch(() => flash('Ese archivo no parece un plano válido.'));
   e.target.value = '';
 };
