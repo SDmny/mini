@@ -54,7 +54,7 @@
   .item.bad .body { stroke: var(--danger); stroke-width: 2.5; stroke-dasharray: 6 3; }
   .item text { pointer-events: none; font-weight: 600; fill: #1d1d1d; }
   .item text.dim { font-weight: 400; fill: #444; }
-  .shapes button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .row input[type=range] { flex: 1; min-width: 0; }
   .handle { fill: #fff; stroke: var(--accent); stroke-width: 1.5; }
   .vtx { fill: #fff; stroke: var(--wall); stroke-width: 2; cursor: grab; }
   .vtx.first { fill: var(--accent); }
@@ -157,6 +157,7 @@ function normalize(s) {
   s.halves = (s.halves && typeof s.halves === 'object') ? s.halves : {};
   s.lines = (s.lines || []).map(l => ({id: l.id || uid(), ...l}));
   s.items = s.items.map(i => ({id: i.id || uid(), color: COLORS[0], name: 'Mueble', ...i}));
+  for (const i of s.items) if (i.shape) { if (i.shape === 'ellipse') i.round = Math.min(i.w, i.h) / 2; delete i.shape; }
   return s;
 }
 function save() { try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch (e) {} }
@@ -279,15 +280,13 @@ function snapLimitPt(p, alt, skipId, from) {
   return best || q;
 }
 function snapItemPt(p, alt) { return snapItem({ x: p.x, y: p.y, w: 0, h: 0 }, alt); }
-// Formas de muebles: rectángulo (con esquinas redondeadas opcionales) u óvalo, girados libremente.
+// Forma de un mueble: rectángulo con esquinas redondeadas (al máximo queda círculo o cápsula), girado libremente.
 function rotPt(p, c, deg) { const a = deg * Math.PI / 180, sn = Math.sin(a), cs = Math.cos(a), dx = p.x - c.x, dy = p.y - c.y; return { x: c.x + dx * cs - dy * sn, y: c.y + dx * sn + dy * cs }; }
 function itemCenter(it) { return { x: it.x + it.w / 2, y: it.y + it.h / 2 }; }
 function itemRadius(it) { return Math.max(0, Math.min(+it.round || 0, it.w / 2, it.h / 2)); }
 function itemPoly(it) {
   const c = itemCenter(it), pts = [];
-  if (it.shape === 'ellipse') {
-    for (let i = 0; i < 48; i++) { const a = i / 48 * 2 * Math.PI; pts.push({ x: c.x + it.w / 2 * Math.cos(a), y: c.y + it.h / 2 * Math.sin(a) }); }
-  } else {
+  {
     const r = itemRadius(it), x0 = it.x, y0 = it.y, x1 = it.x + it.w, y1 = it.y + it.h;
     if (r <= 0) pts.push({ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 });
     else for (const [ccx, ccy, a0] of [[x1 - r, y0 + r, -90], [x1 - r, y1 - r, 0], [x0 + r, y1 - r, 90], [x0 + r, y0 + r, 180]])
@@ -403,9 +402,7 @@ function render() {
     const sg = el('g', it.rot ? { transform: `rotate(${it.rot} ${c.x} ${c.y})` } : {}, g);   // parte que gira
     const common = { fill: it.color, class: 'body', 'fill-opacity': .88, 'stroke-width': px(bad ? 2.5 : 1.2) };
     const rr = Math.max(px(2), itemRadius(it));
-    const body = it.shape === 'ellipse'
-      ? el('ellipse', { cx: c.x, cy: c.y, rx: it.w / 2, ry: it.h / 2, ...common }, sg)
-      : el('rect', { x: it.x, y: it.y, width: it.w, height: it.h, rx: rr, ry: rr, ...common }, sg);
+    const body = el('rect', { x: it.x, y: it.y, width: it.w, height: it.h, rx: rr, ry: rr, ...common }, sg);
     if (bad) body.setAttribute('stroke-dasharray', `${px(6)} ${px(3)}`);
     body.dataset.item = it.id;
     if (tool !== 'select') body.style.cursor = 'inherit';
@@ -415,7 +412,7 @@ function render() {
     name.textContent = it.name || '';
     if (it.h * z > 34) {
       const dim = el('text', { x: it.x + it.w / 2, y: it.y + it.h / 2 + fs * 0.95, 'font-size': fs * 0.75, 'text-anchor': 'middle', 'dominant-baseline': 'middle', class: 'dim' }, g);
-      dim.textContent = (it.shape === 'ellipse' && it.w === it.h ? `Ø ${fmtNum(it.w)}` : `${fmtNum(it.w)} × ${fmtNum(it.h)}`) + (it.rot ? ` · ${fmtNum(it.rot)}°` : '');
+      dim.textContent = (it.w === it.h && itemRadius(it) >= it.w / 2 ? `Ø ${fmtNum(it.w)}` : `${fmtNum(it.w)} × ${fmtNum(it.h)}`) + (it.rot ? ` · ${fmtNum(it.rot)}°` : '');
     }
     if (sel && sel.type === 'item' && sel.id === it.id && tool === 'select') {
       el('rect', { x: it.x - px(3), y: it.y - px(3), width: it.w + px(6), height: it.h + px(6), fill: 'none', stroke: '#2f6fde', 'stroke-width': px(1.5), 'stroke-dasharray': `${px(4)} ${px(3)}` }, sg).style.pointerEvents = 'none';
@@ -533,9 +530,7 @@ function renderSide() {
       <div class="row"><label>Nombre</label><input type="text" id="pName" value="${esc(s.name)}"></div>
       <div class="row"><label>Ancho (cm)</label><input type="number" id="pW" min="1" value="${fmtNum(s.w)}"></div>
       <div class="row"><label>Largo (cm)</label><input type="number" id="pH" min="1" value="${fmtNum(s.h)}"></div>
-      <div class="row"><label>Forma</label><div class="btns shapes" style="margin:0">
-        <button data-shape="rect" class="${s.shape !== 'ellipse' ? 'on' : ''}">Rectángulo</button><button data-shape="ellipse" class="${s.shape === 'ellipse' && s.w !== s.h ? 'on' : ''}">Óvalo</button><button data-shape="circle" class="${s.shape === 'ellipse' && s.w === s.h ? 'on' : ''}">Círculo</button></div></div>
-      ${s.shape !== 'ellipse' ? `<div class="row"><label>Esquinas (cm)</label><input type="number" id="pRound" min="0" value="${fmtNum(s.round || 0)}"></div>` : ''}
+      <div class="row"><label>Esquinas (cm)</label><input type="range" id="pRoundR" min="0" max="${fmtNum(Math.min(s.w, s.h) / 2)}" step="1" value="${fmtNum(itemRadius(s))}"><input type="number" id="pRound" min="0" style="flex:0 0 64px" value="${fmtNum(itemRadius(s))}"></div>
       <div class="row"><label>Ángulo (°)</label><input type="number" id="pAng" step="15" value="${fmtNum(s.rot || 0)}"></div>
       <div class="row"><label>Color</label><input type="color" id="pColor" value="${s.color}"><div class="swatches">${COLORS.map(c => `<span data-c="${c}" style="background:${c}"></span>`).join('')}</div></div>
       <div class="btns"><button id="pRot">Girar 90°</button><button id="pDup">Duplicar</button><button id="pFront">Al frente</button><button id="pDel" class="danger">Borrar</button></div>
@@ -577,14 +572,9 @@ function bindSide(s) {
     live('pW', v => { if (+v > 0) s.w = +v; });
     live('pH', v => { if (+v > 0) s.h = +v; });
     live('pColor', v => s.color = v);
-    live('pRound', v => { if (+v >= 0) s.round = +v; });
+    live('pRound', v => { if (+v >= 0) { s.round = Math.min(+v, Math.min(s.w, s.h) / 2); $('pRoundR').value = s.round; } });
+    live('pRoundR', v => { s.round = +v; $('pRound').value = v; });
     live('pAng', v => { if (v !== '' && isFinite(+v)) { const a = ((+v % 360) + 360) % 360; s.rot = a; } });
-    side.querySelectorAll('[data-shape]').forEach(b => b.addEventListener('click', () => {
-      snapshot(); const k = b.dataset.shape;
-      if (k === 'rect') s.shape = 'rect'; else s.shape = 'ellipse';
-      if (k === 'circle') { const d = Math.max(s.w, s.h), c = itemCenter(s); s.w = s.h = d; s.x = c.x - d / 2; s.y = c.y - d / 2; }
-      commit();
-    }));
     side.querySelectorAll('.swatches span').forEach(sp => sp.addEventListener('click', () => { snapshot(); s.color = sp.dataset.c; commit(); }));
     on('pRot', 'click', rotateSel); on('pDup', 'click', duplicateSel); on('pDel', 'click', deleteSel);
     on('pFront', 'click', () => { snapshot(); state.items = state.items.filter(i => i !== s).concat(s); commit(); });
