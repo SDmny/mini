@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Planificador de cuarto</title>
+<meta name="claude:search" content="Planificador de cuarto a escala sobre una cuadrícula en centímetros. Dibujas muebles como rectángulos con nombre, los arrastras, redimensionas y giras, y editas la forma del cuarto con esquinas o líneas límite. Parecido a un Paint sencillo o a un editor de planos de planta; marca en rojo los muebles que chocan o se salen.">
 <style>
   :root {
     --bg: #f4f2ee; --panel: #ffffff; --ink: #222; --muted: #777; --line: #ddd;
@@ -438,7 +439,10 @@ function bindSide(s) {
   live('cell', v => { if (+v >= 1) state.cell = +v; });
   side.querySelectorAll('ul.list li').forEach(li => li.addEventListener('click', () => { sel = { type: 'item', id: li.dataset.id }; if (tool !== 'select') setTool('select'); render(); renderSide(); }));
   on('lClear', 'click', () => { snapshot(); state.lines = []; if (sel && sel.type === 'line') sel = null; commit(); });
-  on('reset', 'click', () => { if (!confirm('¿Borrar todo y empezar de cero?')) return; snapshot(); state = defaultState(); state.items = []; sel = null; commit(); fitView(); });
+  on('reset', 'click', e => {
+    const b = e.currentTarget;
+    if (!b.dataset.armed) { b.dataset.armed = 1; b.textContent = '¿Seguro? Clic otra vez'; setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = 'Empezar de cero'; } }, 3000); return; }
+    snapshot(); state = defaultState(); state.items = []; sel = null; commit(); fitView(); });
 }
 
 // ---------- Acciones ----------
@@ -670,12 +674,19 @@ document.getElementById('fit').onclick = fitView;
 document.getElementById('snap').onchange = render;
 
 function download(name, blob) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); }
-document.getElementById('exportJson').onclick = () => download('mi-cuarto.json', new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' }));
+// Dentro de un marco (vista previa) las descargas están bloqueadas: copiar al portapapeles.
+const inFrame = (() => { try { return window.top !== window; } catch (e) { return true; } })();
+if (inFrame) { document.getElementById('exportPng').hidden = true; document.getElementById('exportJson').textContent = 'Copiar plano'; }
+document.getElementById('exportJson').onclick = () => {
+  const json = JSON.stringify(state, null, 2);
+  if (!inFrame) return download('mi-cuarto.json', new Blob([json], { type: 'application/json' }));
+  navigator.clipboard.writeText(json).then(() => flash('Plano copiado. Pégalo en un archivo .json para guardarlo.'), () => flash('No se pudo copiar.'));
+};
 document.getElementById('importJson').onclick = () => document.getElementById('fileIn').click();
 document.getElementById('fileIn').onchange = e => {
   const f = e.target.files[0]; if (!f) return;
   f.text().then(txt => { const s = JSON.parse(txt); if (!s.room || !s.items) throw 0; snapshot(); state = normalize(s); sel = null; commit(); fitView(); })
-    .catch(() => alert('Ese archivo no parece un plano válido.'));
+    .catch(() => flash('Ese archivo no parece un plano válido.'));
   e.target.value = '';
 };
 document.getElementById('exportPng').onclick = () => {
