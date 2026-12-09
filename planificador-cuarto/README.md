@@ -9,10 +9,10 @@ Mini app (un solo `index.html`, sin dependencias) para acomodar muebles en una c
 - **Mover (V):** arrastra para mover, los cuadritos azules cambian el tamaño. Doble clic para renombrar, `R` gira 90°, `Ctrl+D` duplica, `Supr` borra, flechas para mover fino.
 - **Forma del cuarto (C):** arrastra esquinas, haz clic en una pared para agregar una esquina, doble clic o clic derecho en una esquina para quitarla. “Dibujar forma nueva” permite trazar un contorno irregular punto por punto (Shift = líneas rectas).
 - **Medio azulejo (H):** clic en un azulejo para marcarlo a medias (1 clic = mitad vertical, 2 = horizontal, 3 = ambas, 4 = quitar). El imán también se pega a esa línea central, solo en ese azulejo; el resto de la cuadrícula no cambia. Útil si usas la cuadrícula como azulejos (cambia el tamaño del cuadro).
-- **Línea límite (L):** traza líneas que marcan hasta dónde puedes usar (puerta, ventana, clóset…).
-- Los muebles que se salen del cuarto, cruzan una línea límite o chocan con otro se marcan en rojo.
+- **Límite (L):** traza límites rectos o curvos que marcan hasta dónde puedes usar (puerta, ventana, clóset…). Para curvarlo, selecciónalo y arrastra el punto del centro.
+- Los muebles que se salen del cuarto, cruzan un límite o chocan con otro se marcan en rojo.
 - Medidas de cada pared y área del cuarto en m².
-- Imán a la cuadrícula; al mover un mueble se ajusta el borde que quede más cerca, no solo la esquina superior izquierda (desactívalo o mantén `Alt` para mover libre). Tamaño del cuadro configurable.
+- Imán a la cuadrícula, a las paredes y a los límites; al mover un mueble se ajusta el borde que quede más cerca, no solo la esquina superior izquierda (desactívalo o mantén `Alt` para mover libre). Tamaño del cuadro configurable.
 - Deshacer/rehacer, guardado automático en el navegador, exportar/importar JSON y guardar como PNG.
 - Ayuda desplegable: botón "?" en la esquina inferior izquierda.
 - Rueda del mouse = zoom; espacio o clic central + arrastrar = mover la vista.
