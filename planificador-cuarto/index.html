@@ -259,6 +259,32 @@ function snapItem(r, alt) {
   }
   return { x: wx !== null ? r.x + wx : g.x, y: wy !== null ? r.y + wy : g.y };
 }
+// Extremos de un límite: se pegan a una esquina o pared del cuarto (o a otro límite) si están cerca.
+// Con "from" (Shift) el punto solo se desliza en línea recta desde ese punto.
+function snapLimitPt(p, alt, skipId, from) {
+  let q = snapPt(p, alt); if (from) q = ortho(from, q);
+  if (!snapOn() || alt) return q;
+  const T = 14 / view.zoom, room = state.room;
+  for (const c of room) if (Math.hypot(c.x - p.x, c.y - p.y) < T && (!from || c.x === from.x || c.y === from.y)) return { x: c.x, y: c.y };
+  const segs = [];
+  for (let i = 0; i < room.length; i++) segs.push([room[i], room[(i + 1) % room.length]]);
+  for (const l of state.lines) if (l.id !== skipId) { const c = curvePts(l); for (let i = 1; i < c.length; i++) segs.push([c[i - 1], c[i]]); }
+  let best = null, bd = T;
+  for (const [a, b] of segs) {
+    let r = null;
+    if (from) {   // cruce de la recta horizontal/vertical con la pared
+      const horiz = q.y === from.y;
+      if (horiz && Math.abs(b.y - a.y) > 1e-9) { const t = (q.y - a.y) / (b.y - a.y); if (t >= 0 && t <= 1) r = { x: a.x + t * (b.x - a.x), y: q.y }; }
+      if (!horiz && Math.abs(b.x - a.x) > 1e-9) { const t = (q.x - a.x) / (b.x - a.x); if (t >= 0 && t <= 1) r = { x: q.x, y: a.y + t * (b.y - a.y) }; }
+    } else {   // proyectar el punto de la cuadrícula (así queda alineado en paredes rectas); si no, el del cursor
+      for (const src of [q, p]) { const { t } = distToSeg(src, a, b), rr = { x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y) }; if (Math.hypot(rr.x - src.x, rr.y - src.y) < T) { r = rr; break; } }
+    }
+    if (!r) continue;
+    const d = Math.hypot(r.x - (from ? q.x : p.x), r.y - (from ? q.y : p.y));
+    if (d < bd) { bd = d; best = r; }
+  }
+  return best || q;
+}
 function snapItemPt(p, alt) { return snapItem({ x: p.x, y: p.y, w: 0, h: 0 }, alt); }
 function rectsOverlap(a, b) { return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h; }
 function polyArea(poly) { let s = 0; for (let i = 0; i < poly.length; i++) { const a = poly[i], b = poly[(i + 1) % poly.length]; s += a.x * b.y - b.x * a.y; } return Math.abs(s) / 2; }
@@ -419,6 +445,13 @@ function render() {
     }
   }
 
+  // Guía de eje bloqueado (Shift al mover)
+  if (drag && drag.axis && (drag.kind === 'move' || drag.kind === 'moveLine')) {
+    const o = drag.orig, c = drag.kind === 'move' ? { x: o.x + o.w / 2, y: o.y + o.h / 2 } : curveMid(o);
+    const g = el('line', drag.axis === 'x' ? { x1: -5000, y1: c.y, x2: 5000, y2: c.y } : { x1: c.x, y1: -5000, x2: c.x, y2: 5000 }, world);
+    g.setAttribute('stroke', '#e0457b'); g.setAttribute('stroke-width', px(1)); g.setAttribute('stroke-dasharray', `${px(6)} ${px(4)}`); g.style.pointerEvents = 'none';
+  }
+
   // Vista previa al dibujar
   if (drag && drag.kind === 'newRect' && drag.r) {
     const r = drag.r;
@@ -442,13 +475,13 @@ function fmtLen(cm) { return cm >= 100 ? (Math.round(cm) / 100).toFixed(2).repla
 
 function updateHint() {
   const H = {
-    select: 'Arrastra un mueble para moverlo, usa los cuadritos para cambiar su tamaño. Doble clic para renombrar. Supr borra, R gira, Ctrl+D duplica. Rueda = zoom, espacio o clic central + arrastrar = mover la vista.',
+    select: 'Arrastra un mueble para moverlo (con Shift solo en horizontal o vertical), usa los cuadritos para cambiar su tamaño. Doble clic para renombrar. Supr borra, R gira, Ctrl+D duplica. Rueda = zoom, espacio o clic central + arrastrar = mover la vista.',
     rect: 'Haz clic y arrastra para dibujar un mueble. Luego ponle nombre en el panel derecho.',
     room: drawingRoom
       ? 'Haz clic para poner cada esquina. Clic en el punto azul (o Enter) para cerrar la forma. Esc cancela. Mantén Shift para líneas rectas.'
       : 'Arrastra las esquinas para cambiar la forma. Clic sobre una pared agrega una esquina; doble clic o clic derecho en una esquina la borra.',
     half: 'Haz clic en un azulejo para marcarlo a medias: 1 clic = mitad vertical, 2 = mitad horizontal, 3 = ambas, 4 = quitar. El imán también se pegará a esa línea central, solo en ese azulejo.',
-    line: 'Arrastra para dibujar un límite (por ejemplo, la puerta o hasta dónde puedes usar). Shift = recto horizontal/vertical. Para curvarlo, selecciónalo con Mover y arrastra el punto del centro.',
+    line: 'Arrastra para dibujar un límite (por ejemplo, la puerta o hasta dónde puedes usar). Shift = recto horizontal/vertical. Los extremos se pegan a las paredes. Para curvarlo, selecciónalo con Mover y arrastra el punto del centro.',
   };
   if (!flashing) hintEl.textContent = H[tool];
 }
@@ -583,7 +616,7 @@ svg.addEventListener('pointerdown', e => {
     if (t.dataset.lineEnd) { snapshot(); drag = { kind: 'lineEnd', end: t.dataset.lineEnd, l: findSel() }; return; }
     if (t.dataset.item) {
       sel = { type: 'item', id: t.dataset.item }; const it = findSel(); snapshot();
-      drag = { kind: 'move', it, dx: p.x - it.x, dy: p.y - it.y, moved: false, rename: dbl }; render(); renderSide();
+      drag = { kind: 'move', it, dx: p.x - it.x, dy: p.y - it.y, start: p, orig: { ...it }, moved: false, rename: dbl }; render(); renderSide();
       return;
     }
     if (t.dataset.line) {
@@ -605,7 +638,7 @@ svg.addEventListener('pointerdown', e => {
     commit(); return;
   }
   if (tool === 'line') {
-    const a = snapPt(p, alt);
+    const a = snapLimitPt(p, alt);
     drag = { kind: 'newLine', a, b: { ...a } }; return;
   }
   if (tool === 'room') {
@@ -631,6 +664,8 @@ svg.addEventListener('pointerdown', e => {
   }
 });
 
+// Con Shift el arrastre se queda en el eje en que más te has movido (x = horizontal, y = vertical).
+function lockAxis(e, p, start) { if (!e.shiftKey) return null; return Math.abs(p.x - start.x) >= Math.abs(p.y - start.y) ? 'x' : 'y'; }
 function ortho(a, q) { return Math.abs(q.x - a.x) > Math.abs(q.y - a.y) ? { x: q.x, y: a.y } : { x: a.x, y: q.y }; }
 function removeVertex(i) {
   if (state.room.length <= 3) { flash('El cuarto necesita al menos 3 esquinas.'); return; }
@@ -665,7 +700,10 @@ svg.addEventListener('pointermove', e => {
     case 'pan':
       view.ox = drag.ox + e.clientX - drag.sx; view.oy = drag.oy + e.clientY - drag.sy; render(); return;
     case 'move': {
-      const it = drag.it; Object.assign(it, snapItem({ x: p.x - drag.dx, y: p.y - drag.dy, w: it.w, h: it.h }, alt)); drag.moved = true; render(); return;
+      const it = drag.it, o = drag.orig, ax = lockAxis(e, p, drag.start);
+      const r = snapItem({ x: ax === 'y' ? o.x : p.x - drag.dx, y: ax === 'x' ? o.y : p.y - drag.dy, w: it.w, h: it.h }, alt);
+      if (ax === 'y') r.x = o.x; if (ax === 'x') r.y = o.y;
+      Object.assign(it, r); drag.axis = ax; drag.moved = true; render(); return;
     }
     case 'resize': {
       const o = drag.orig, it = drag.it, h = drag.h, min = Math.max(1, state.cell);
@@ -678,14 +716,15 @@ svg.addEventListener('pointermove', e => {
       Object.assign(it, { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }); render(); return;
     }
     case 'moveLine': {
-      const o = drag.orig, l = drag.l, q1 = snapPt({ x: o.x1 + p.x - drag.start.x, y: o.y1 + p.y - drag.start.y }, alt), dx = q1.x - o.x1, dy = q1.y - o.y1;
+      const o = drag.orig, l = drag.l, ax = lockAxis(e, p, drag.start), q1 = snapPt({ x: o.x1 + p.x - drag.start.x, y: o.y1 + p.y - drag.start.y }, alt);
+      const dx = ax === 'y' ? 0 : q1.x - o.x1, dy = ax === 'x' ? 0 : q1.y - o.y1; drag.axis = ax;
       l.x1 = o.x1 + dx; l.x2 = o.x2 + dx; l.y1 = o.y1 + dy; l.y2 = o.y2 + dy;
       if (isCurve(o)) { l.cx = o.cx + dx; l.cy = o.cy + dy; }
       drag.moved = true; render(); return;
     }
     case 'lineEnd': {
       const l = drag.l, other = drag.end === 'p1' ? { x: l.x2, y: l.y2 } : { x: l.x1, y: l.y1 };
-      let q = snapPt(p, alt); if (e.shiftKey) q = ortho(other, q);
+      const q = snapLimitPt(p, alt, l.id, e.shiftKey ? other : null);
       if (drag.end === 'mid') {
         const m = alt ? p : snapPt(p, alt), sx = (l.x1 + l.x2) / 2, sy = (l.y1 + l.y2) / 2;
         if (Math.hypot(m.x - sx, m.y - sy) * view.zoom < 4) { delete l.cx; delete l.cy; }   // casi recto: recto
@@ -701,7 +740,7 @@ svg.addEventListener('pointermove', e => {
       drag.r = { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(b.x - a.x), h: Math.abs(b.y - a.y) }; render(); return;
     }
     case 'newLine': {
-      let b = snapPt(p, alt); if (e.shiftKey) b = ortho(drag.a, b);
+      const b = snapLimitPt(p, alt, null, e.shiftKey ? drag.a : null);
       drag.b = b; render(); return;
     }
   }
