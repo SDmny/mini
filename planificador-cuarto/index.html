@@ -66,18 +66,19 @@
 <header>
   <h1>Planificador de cuarto</h1>
   <div class="group" id="tools">
-    <button data-tool="select" title="Seleccionar, mover y redimensionar (V)">↖ Mover</button>
-    <button data-tool="rect" title="Dibujar mueble arrastrando (M)">▭ Mueble</button>
-    <button data-tool="room" title="Editar la forma del cuarto (C)">⬠ Forma del cuarto</button>
-    <button data-tool="line" title="Dibujar una línea límite (L)">╱ Línea límite</button>
+    <button data-tool="select" title="Seleccionar, mover y redimensionar (V)">Mover</button>
+    <button data-tool="rect" title="Dibujar mueble arrastrando (M)">Mueble</button>
+    <button data-tool="room" title="Editar la forma del cuarto (C)">Forma del cuarto</button>
+    <button data-tool="line" title="Dibujar una línea límite (L)">Línea límite</button>
+    <button data-tool="half" title="Marcar azulejos a medias para tener un punto de anclaje extra (H)">Medio azulejo</button>
   </div>
   <div class="group">
-    <button id="undo" title="Deshacer (Ctrl+Z)">↶</button>
-    <button id="redo" title="Rehacer (Ctrl+Y)">↷</button>
+    <button id="undo" title="Deshacer (Ctrl+Z)">Deshacer</button>
+    <button id="redo" title="Rehacer (Ctrl+Y)">Rehacer</button>
   </div>
   <div class="group">
     <label class="chk"><input type="checkbox" id="snap" checked> Imán a cuadrícula</label>
-    <button id="fit" title="Ajustar vista al cuarto">⤢ Ajustar vista</button>
+    <button id="fit" title="Ajustar vista al cuarto">Ajustar vista</button>
   </div>
   <div class="group">
     <button id="exportPng">Guardar imagen</button>
@@ -124,6 +125,7 @@ function defaultState() {
     cell: 10,                         // cm por cuadro pequeño
     room: [{x:0,y:0},{x:400,y:0},{x:400,y:350},{x:0,y:350}],
     lines: [],                        // líneas límite {id,x1,y1,x2,y2}
+    halves: {},                       // azulejos a medias: "col,fila" -> 1 vertical, 2 horizontal, 3 ambas
     items: [
       {id: uid(), name: 'Cama', x: 20, y: 20, w: 140, h: 190, color: COLORS[2]},
       {id: uid(), name: 'Escritorio', x: 260, y: 20, w: 120, h: 60, color: COLORS[0]},
@@ -147,6 +149,7 @@ function load() {
 }
 function normalize(s) {
   s.cell = +s.cell || 10;
+  s.halves = (s.halves && typeof s.halves === 'object') ? s.halves : {};
   s.lines = (s.lines || []).map(l => ({id: l.id || uid(), ...l}));
   s.items = s.items.map(i => ({id: i.id || uid(), color: COLORS[0], name: 'Mueble', ...i}));
   return s;
@@ -160,7 +163,29 @@ function commit() { save(); render(); renderSide(); }
 
 // ---------- Geometría ----------
 const snapOn = () => document.getElementById('snap').checked;
-function snapV(v, alt) { if (!snapOn() || alt) return Math.round(v); const c = state.cell; return Math.round(v / c) * c; }
+// Imán: ajusta a la cuadrícula y, cerca de un azulejo marcado a medias, también a su línea central.
+function snapPt(p, alt) {
+  if (!snapOn() || alt) return { x: Math.round(p.x), y: Math.round(p.y) };
+  const c = state.cell; let x = Math.round(p.x / c) * c, y = Math.round(p.y / c) * c;
+  const i = Math.floor(p.x / c), j = Math.floor(p.y / c);
+  for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
+    const m = state.halves[(i + di) + ',' + (j + dj)]; if (!m) continue;
+    const x0 = (i + di) * c, y0 = (j + dj) * c, mx = x0 + c / 2, my = y0 + c / 2;
+    if ((m & 1) && p.y >= y0 && p.y <= y0 + c && Math.abs(p.x - mx) < Math.abs(p.x - x)) x = mx;
+    if ((m & 2) && p.x >= x0 && p.x <= x0 + c && Math.abs(p.y - my) < Math.abs(p.y - y)) y = my;
+  }
+  return { x, y };
+}
+// Para un rectángulo: prueba sus 4 esquinas y en cada eje usa el ajuste más pequeño.
+function snapRect(r, alt) {
+  let bx = null, by = null;
+  for (const fx of [0, 1]) for (const fy of [0, 1]) {
+    const cx = r.x + r.w * fx, cy = r.y + r.h * fy, q = snapPt({ x: cx, y: cy }, alt);
+    if (bx === null || Math.abs(q.x - cx) < Math.abs(bx)) bx = q.x - cx;
+    if (by === null || Math.abs(q.y - cy) < Math.abs(by)) by = q.y - cy;
+  }
+  return { x: r.x + bx, y: r.y + by };
+}
 function toWorld(evt) {
   const r = svg.getBoundingClientRect();
   return { x: (evt.clientX - r.left - view.ox) / view.zoom, y: (evt.clientY - r.top - view.oy) / view.zoom };
@@ -270,6 +295,20 @@ function render() {
     }
   }
 
+  // Azulejos a medias
+  {
+    const c = state.cell, g = el('g', {}, world); g.style.pointerEvents = 'none';
+    for (const k in state.halves) {
+      const m = state.halves[k], [i, j] = k.split(',').map(Number), x0 = i * c, y0 = j * c;
+      el('rect', { x: x0, y: y0, width: c, height: c, fill: 'rgba(47,111,222,.10)', stroke: 'rgba(47,111,222,.5)', 'stroke-width': px(1) }, g);
+      const ln = { stroke: '#2f6fde', 'stroke-width': px(1.5), 'stroke-dasharray': `${px(4)} ${px(3)}` };
+      if (m & 1) { el('line', { x1: x0 + c / 2, y1: y0, x2: x0 + c / 2, y2: y0 + c, ...ln }, g); for (const yy of [y0, y0 + c]) el('circle', { cx: x0 + c / 2, cy: yy, r: px(3), fill: '#2f6fde' }, g); }
+      if (m & 2) { el('line', { x1: x0, y1: y0 + c / 2, x2: x0 + c, y2: y0 + c / 2, ...ln }, g); for (const xx of [x0, x0 + c]) el('circle', { cx: xx, cy: y0 + c / 2, r: px(3), fill: '#2f6fde' }, g); }
+      if (m === 3) el('circle', { cx: x0 + c / 2, cy: y0 + c / 2, r: px(3), fill: '#2f6fde' }, g);
+    }
+    if (tool === 'half' && hover) el('rect', { x: hover.x, y: hover.y, width: c, height: c, fill: 'none', stroke: '#2f6fde', 'stroke-width': px(2) }, g);
+  }
+
   // Muebles
   for (const it of state.items) {
     const bad = !!probs[it.id];
@@ -355,7 +394,7 @@ function render() {
   }
 
   document.getElementById('zoomInfo').textContent = `Cuadro = ${state.cell} cm · zoom ${Math.round(view.zoom * 100 / 1.4)}%`;
-  svg.style.cursor = tool === 'rect' || tool === 'line' || (tool === 'room' && drawingRoom) ? 'crosshair' : 'default';
+  svg.style.cursor = tool === 'rect' || tool === 'line' || tool === 'half' || (tool === 'room' && drawingRoom) ? 'crosshair' : 'default';
   updateHint();
 }
 
@@ -369,6 +408,7 @@ function updateHint() {
     room: drawingRoom
       ? 'Haz clic para poner cada esquina. Clic en el punto azul (o Enter) para cerrar la forma. Esc cancela. Mantén Shift para líneas rectas.'
       : 'Arrastra las esquinas para cambiar la forma. Clic sobre una pared agrega una esquina; doble clic o clic derecho en una esquina la borra.',
+    half: 'Haz clic en un azulejo para marcarlo a medias: 1 clic = mitad vertical, 2 = mitad horizontal, 3 = ambas, 4 = quitar. El imán también se pegará a esa línea central, solo en ese azulejo.',
     line: 'Arrastra para dibujar una línea límite (por ejemplo, la puerta o hasta dónde puedes usar). Shift = recta horizontal/vertical.',
   };
   hintEl.textContent = H[tool];
@@ -389,8 +429,8 @@ function renderSide() {
       <div class="row"><label>Ancho (cm)</label><input type="number" id="pW" min="1" value="${fmtNum(s.w)}"></div>
       <div class="row"><label>Largo (cm)</label><input type="number" id="pH" min="1" value="${fmtNum(s.h)}"></div>
       <div class="row"><label>Color</label><input type="color" id="pColor" value="${s.color}"><div class="swatches">${COLORS.map(c => `<span data-c="${c}" style="background:${c}"></span>`).join('')}</div></div>
-      <div class="btns"><button id="pRot">⟳ Girar</button><button id="pDup">Duplicar</button><button id="pFront">Al frente</button><button id="pDel" class="danger">Borrar</button></div>
-      ${probs[s.id] ? `<div class="warn">⚠ ${probs[s.id].map(esc).join('; ')}</div>` : ''}`;
+      <div class="btns"><button id="pRot">Girar</button><button id="pDup">Duplicar</button><button id="pFront">Al frente</button><button id="pDel" class="danger">Borrar</button></div>
+      ${probs[s.id] ? `<div class="warn">Aviso: ${probs[s.id].map(esc).join('; ')}</div>` : ''}`;
   } else if (s && sel.type === 'line') {
     h += `<h2>Línea límite</h2><p class="muted">Largo: ${fmtLen(Math.hypot(s.x2 - s.x1, s.y2 - s.y1))}. Arrastra sus extremos para ajustarla.</p>
       <div class="btns"><button id="lDel" class="danger">Borrar línea</button></div>`;
@@ -402,9 +442,11 @@ function renderSide() {
     <div class="btns"><button id="rRect">Hacer rectangular</button><button id="rRedraw">Dibujar forma nueva</button></div>
     <div class="row"><label>Cuadro</label><input type="number" id="cell" min="1" value="${state.cell}"><span class="muted">cm</span></div>`;
   h += `<h2>Muebles (${state.items.length})</h2><ul class="list">` +
-    state.items.map(i => `<li data-id="${i.id}" class="${sel && sel.id === i.id ? 'sel' : ''} ${probs[i.id] ? 'bad' : ''}"><i style="background:${i.color}"></i><span>${esc(i.name || 'Sin nombre')}${probs[i.id] ? ' ⚠' : ''}</span><small>${fmtNum(i.w)}×${fmtNum(i.h)}</small></li>`).join('') +
+    state.items.map(i => `<li data-id="${i.id}" class="${sel && sel.id === i.id ? 'sel' : ''} ${probs[i.id] ? 'bad' : ''}"><i style="background:${i.color}"></i><span>${esc(i.name || 'Sin nombre')}${probs[i.id] ? ' (!)' : ''}</span><small>${fmtNum(i.w)}×${fmtNum(i.h)}</small></li>`).join('') +
     `</ul>`;
   if (!state.items.length) h += '<p class="muted">Usa la herramienta “Mueble” para dibujar uno.</p>';
+  const nh = Object.keys(state.halves).length;
+  if (nh) h += `<h2>Azulejos a medias (${nh})</h2><div class="btns"><button id="hClear" class="danger">Quitar todos</button></div>`;
   if (state.lines.length) h += `<h2>Líneas límite (${state.lines.length})</h2><div class="btns"><button id="lClear" class="danger">Borrar todas</button></div>`;
   h += `<h2>Todo</h2><div class="btns"><button id="reset" class="danger">Empezar de cero</button></div>
     <p class="muted">Se guarda solo en este navegador. Usa “Exportar” para tener una copia.</p>`;
@@ -438,6 +480,7 @@ function bindSide(s) {
   on('rRedraw', 'click', () => { setTool('room'); drawingRoom = []; render(); });
   live('cell', v => { if (+v >= 1) state.cell = +v; });
   side.querySelectorAll('ul.list li').forEach(li => li.addEventListener('click', () => { sel = { type: 'item', id: li.dataset.id }; if (tool !== 'select') setTool('select'); render(); renderSide(); }));
+  on('hClear', 'click', () => { snapshot(); state.halves = {}; commit(); });
   on('lClear', 'click', () => { snapshot(); state.lines = []; if (sel && sel.type === 'line') sel = null; commit(); });
   on('reset', 'click', e => {
     const b = e.currentTarget;
@@ -449,7 +492,7 @@ function bindSide(s) {
 function rotateSel() {
   const s = findSel(); if (!s || sel.type !== 'item') return;
   snapshot(); const cx = s.x + s.w / 2, cy = s.y + s.h / 2;
-  [s.w, s.h] = [s.h, s.w]; s.x = snapV(cx - s.w / 2); s.y = snapV(cy - s.h / 2); commit();
+  [s.w, s.h] = [s.h, s.w]; Object.assign(s, snapRect({ x: cx - s.w / 2, y: cy - s.h / 2, w: s.w, h: s.h })); commit();
 }
 function duplicateSel() {
   const s = findSel(); if (!s || sel.type !== 'item') return;
@@ -463,7 +506,7 @@ function deleteSel() {
   sel = null; commit();
 }
 function setTool(t) {
-  tool = t; if (t !== 'room') drawingRoom = null;
+  tool = t; hover = null; if (t !== 'room') drawingRoom = null;
   document.querySelectorAll('#tools button').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
   render();
 }
@@ -514,16 +557,22 @@ svg.addEventListener('pointerdown', e => {
     return;
   }
   if (tool === 'rect') {
-    const a = { x: snapV(p.x, alt), y: snapV(p.y, alt) };
+    const a = snapPt(p, alt);
     drag = { kind: 'newRect', a, r: null }; return;
   }
+  if (tool === 'half') {
+    const c = state.cell, k = Math.floor(p.x / c) + ',' + Math.floor(p.y / c);
+    snapshot(); const m = ((state.halves[k] || 0) + 1) % 4;
+    if (m) state.halves[k] = m; else delete state.halves[k];
+    commit(); return;
+  }
   if (tool === 'line') {
-    const a = { x: snapV(p.x, alt), y: snapV(p.y, alt) };
+    const a = snapPt(p, alt);
     drag = { kind: 'newLine', a, b: { ...a } }; return;
   }
   if (tool === 'room') {
     if (drawingRoom) {
-      let q = { x: snapV(p.x, alt), y: snapV(p.y, alt) };
+      let q = snapPt(p, alt);
       if (e.shiftKey && drawingRoom.length) q = ortho(drawingRoom[drawingRoom.length - 1], q);
       const f = drawingRoom[0];
       if (f && drawingRoom.length >= 3 && Math.hypot(q.x - f.x, q.y - f.y) * view.zoom < 12) { finishRoom(); return; }
@@ -537,7 +586,7 @@ svg.addEventListener('pointerdown', e => {
     }
     if (t.dataset.edge !== undefined) {
       const i = +t.dataset.edge; snapshot();
-      state.room.splice(i + 1, 0, { x: snapV(p.x, alt), y: snapV(p.y, alt) });
+      state.room.splice(i + 1, 0, snapPt(p, alt));
       drag = { kind: 'vtx', i: i + 1 }; commit(); return;
     }
     drag = { kind: 'pan', sx: e.clientX, sy: e.clientY, ox: view.ox, oy: view.oy };
@@ -558,8 +607,9 @@ function flash(msg) { hintEl.textContent = msg; hintEl.style.color = '#d33c3c'; 
 
 svg.addEventListener('pointermove', e => {
   const p = toWorld(e), alt = e.altKey;
+  if (tool === 'half') { const c = state.cell, h = { x: Math.floor(p.x / c) * c, y: Math.floor(p.y / c) * c }; if (!hover || hover.x !== h.x || hover.y !== h.y) { hover = h; if (!drag) render(); } }
   if (tool === 'room' && drawingRoom) {
-    let q = { x: snapV(p.x, alt), y: snapV(p.y, alt) };
+    let q = snapPt(p, alt);
     if (e.shiftKey && drawingRoom.length) q = ortho(drawingRoom[drawingRoom.length - 1], q);
     hover = q; if (!drag) render();
   }
@@ -568,12 +618,12 @@ svg.addEventListener('pointermove', e => {
     case 'pan':
       view.ox = drag.ox + e.clientX - drag.sx; view.oy = drag.oy + e.clientY - drag.sy; render(); return;
     case 'move': {
-      const it = drag.it; it.x = snapV(p.x - drag.dx, alt); it.y = snapV(p.y - drag.dy, alt); drag.moved = true; render(); return;
+      const it = drag.it; Object.assign(it, snapRect({ x: p.x - drag.dx, y: p.y - drag.dy, w: it.w, h: it.h }, alt)); drag.moved = true; render(); return;
     }
     case 'resize': {
       const o = drag.orig, it = drag.it, h = drag.h, min = Math.max(1, state.cell);
       let x0 = o.x, y0 = o.y, x1 = o.x + o.w, y1 = o.y + o.h;
-      const sx = snapV(p.x, alt), sy = snapV(p.y, alt);
+      const { x: sx, y: sy } = snapPt(p, alt);
       if (h.includes('w')) x0 = Math.min(sx, x1 - min);
       if (h.includes('e')) x1 = Math.max(sx, x0 + min);
       if (h.includes('n')) y0 = Math.min(sy, y1 - min);
@@ -581,24 +631,24 @@ svg.addEventListener('pointermove', e => {
       Object.assign(it, { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }); render(); return;
     }
     case 'moveLine': {
-      const dx = snapV(p.x - drag.start.x, alt), dy = snapV(p.y - drag.start.y, alt), o = drag.orig, l = drag.l;
+      const o = drag.orig, l = drag.l, q1 = snapPt({ x: o.x1 + p.x - drag.start.x, y: o.y1 + p.y - drag.start.y }, alt), dx = q1.x - o.x1, dy = q1.y - o.y1;
       l.x1 = o.x1 + dx; l.x2 = o.x2 + dx; l.y1 = o.y1 + dy; l.y2 = o.y2 + dy; drag.moved = true; render(); return;
     }
     case 'lineEnd': {
       const l = drag.l, other = drag.end === 'p1' ? { x: l.x2, y: l.y2 } : { x: l.x1, y: l.y1 };
-      let q = { x: snapV(p.x, alt), y: snapV(p.y, alt) }; if (e.shiftKey) q = ortho(other, q);
+      let q = snapPt(p, alt); if (e.shiftKey) q = ortho(other, q);
       if (drag.end === 'p1') { l.x1 = q.x; l.y1 = q.y; } else { l.x2 = q.x; l.y2 = q.y; }
       render(); return;
     }
     case 'vtx': {
-      state.room[drag.i] = { x: snapV(p.x, alt), y: snapV(p.y, alt) }; render(); return;
+      state.room[drag.i] = snapPt(p, alt); render(); return;
     }
     case 'newRect': {
-      const b = { x: snapV(p.x, alt), y: snapV(p.y, alt) }, a = drag.a;
+      const b = snapPt(p, alt), a = drag.a;
       drag.r = { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(b.x - a.x), h: Math.abs(b.y - a.y) }; render(); return;
     }
     case 'newLine': {
-      let b = { x: snapV(p.x, alt), y: snapV(p.y, alt) }; if (e.shiftKey) b = ortho(drag.a, b);
+      let b = snapPt(p, alt); if (e.shiftKey) b = ortho(drag.a, b);
       drag.b = b; render(); return;
     }
   }
@@ -657,7 +707,7 @@ window.addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
   if (k === 'v') setTool('select'); else if (k === 'c') setTool('room'); else if (k === 'l') setTool('line');
   else if (k === 'r') { if (sel && sel.type === 'item' && tool === 'select') rotateSel(); else setTool('rect'); }
-  else if (k === 'm') setTool('rect');
+  else if (k === 'm') setTool('rect'); else if (k === 'h') setTool('half');
   else if (e.key.startsWith('Arrow') && sel && sel.type === 'item') {
     e.preventDefault(); const s = findSel(), step = e.shiftKey ? state.cell : 1; snapshot();
     if (e.key === 'ArrowLeft') s.x -= step; if (e.key === 'ArrowRight') s.x += step;
