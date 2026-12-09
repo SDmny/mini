@@ -24,7 +24,11 @@
   label.chk { display: flex; gap: 4px; align-items: center; user-select: none; }
   #stage { position: relative; overflow: hidden; background: #e9e6e0; }
   svg { width: 100%; height: 100%; display: block; touch-action: none; user-select: none; }
-  #hint { position: absolute; left: 10px; bottom: 10px; background: rgba(255,255,255,.92); padding: 6px 10px; border-radius: 6px; font-size: 12.5px; color: #444; max-width: 70%; pointer-events: none; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+  #help { position: absolute; left: 10px; bottom: 10px; display: flex; align-items: flex-end; gap: 6px; max-width: 70%; }
+  #helpBtn { width: 30px; height: 30px; padding: 0; border-radius: 50%; font-weight: 700; background: rgba(255,255,255,.95); box-shadow: 0 1px 3px rgba(0,0,0,.15); flex: none; }
+  #helpBtn[aria-expanded=true] { background: var(--accent); border-color: var(--accent); color: #fff; }
+  #hint { background: rgba(255,255,255,.95); padding: 6px 10px; border-radius: 6px; font-size: 12.5px; color: #444; pointer-events: none; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+  #hint.flash { color: var(--danger); }
   #zoomInfo { position: absolute; right: 10px; bottom: 10px; background: rgba(255,255,255,.92); padding: 4px 8px; border-radius: 6px; font-size: 12px; }
   aside { background: var(--panel); border-left: 1px solid var(--line); padding: 12px; overflow-y: auto; }
   aside h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 14px 0 8px; }
@@ -102,7 +106,7 @@
     </defs>
     <g id="world"></g>
   </svg>
-  <div id="hint"></div>
+  <div id="help"><button id="helpBtn" title="Mostrar u ocultar la ayuda" aria-expanded="false">?</button><div id="hint" hidden></div></div>
   <div id="zoomInfo"></div>
 </div>
 
@@ -411,7 +415,7 @@ function updateHint() {
     half: 'Haz clic en un azulejo para marcarlo a medias: 1 clic = mitad vertical, 2 = mitad horizontal, 3 = ambas, 4 = quitar. El imán también se pegará a esa línea central, solo en ese azulejo.',
     line: 'Arrastra para dibujar una línea límite (por ejemplo, la puerta o hasta dónde puedes usar). Shift = recta horizontal/vertical.',
   };
-  hintEl.textContent = H[tool];
+  if (!flashing) hintEl.textContent = H[tool];
 }
 
 // ---------- Panel lateral ----------
@@ -602,8 +606,17 @@ function finishRoom() {
   if (drawingRoom.length < 3) { flash('Pon al menos 3 esquinas.'); return; }
   snapshot(); state.room = drawingRoom; drawingRoom = null; commit();
 }
-let flashTimer;
-function flash(msg) { hintEl.textContent = msg; hintEl.style.color = '#d33c3c'; clearTimeout(flashTimer); flashTimer = setTimeout(() => { hintEl.style.color = ''; updateHint(); }, 2200); }
+// Ayuda desplegable: cerrada por defecto; los avisos se muestran un momento aunque esté cerrada.
+let flashTimer, flashing = false;
+const helpBtn = document.getElementById('helpBtn');
+let helpOpen = false; try { helpOpen = localStorage.getItem(STORE_KEY + '-ayuda') === '1'; } catch (e) {}
+function syncHelp() { helpBtn.setAttribute('aria-expanded', helpOpen); hintEl.hidden = !helpOpen && !flashing; }
+helpBtn.addEventListener('click', () => { helpOpen = !helpOpen; try { localStorage.setItem(STORE_KEY + '-ayuda', helpOpen ? '1' : '0'); } catch (e) {} syncHelp(); });
+syncHelp();
+function flash(msg) {
+  flashing = true; hintEl.textContent = msg; hintEl.classList.add('flash'); syncHelp(); clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => { flashing = false; hintEl.classList.remove('flash'); updateHint(); syncHelp(); }, 2200);
+}
 
 svg.addEventListener('pointermove', e => {
   const p = toWorld(e), alt = e.altKey;

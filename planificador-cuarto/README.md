@@ -14,4 +14,5 @@ Mini app (un solo `index.html`, sin dependencias) para acomodar muebles en una c
 - Medidas de cada pared y área del cuarto en m².
 - Imán a la cuadrícula; al mover un mueble se ajusta el borde que quede más cerca, no solo la esquina superior izquierda (desactívalo o mantén `Alt` para mover libre). Tamaño del cuadro configurable.
 - Deshacer/rehacer, guardado automático en el navegador, exportar/importar JSON y guardar como PNG.
+- Ayuda desplegable: botón "?" en la esquina inferior izquierda.
 - Rueda del mouse = zoom; espacio o clic central + arrastrar = mover la vista.
