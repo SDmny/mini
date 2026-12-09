@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Planificador de cuarto</title>
-<meta name="claude:search" content="Planificador de cuarto a escala sobre una cuadrícula en centímetros. Dibujas muebles como rectángulos con nombre, los arrastras, redimensionas y giras, y editas la forma del cuarto con esquinas o líneas límite. Parecido a un Paint sencillo o a un editor de planos de planta; marca en rojo los muebles que chocan o se salen.">
+<meta name="claude:search" content="Planificador de cuarto a escala sobre una cuadrícula en centímetros. Dibujas muebles como rectángulos con nombre, los arrastras, redimensionas y giras, y editas la forma del cuarto con esquinas o límites rectos o curvos. Parecido a un Paint sencillo o a un editor de planos de planta; marca en rojo los muebles que chocan o se salen.">
 <style>
   :root {
     --bg: #f4f2ee; --panel: #ffffff; --ink: #222; --muted: #777; --line: #ddd;
@@ -73,7 +73,7 @@
     <button data-tool="select" title="Seleccionar, mover y redimensionar (V)">Mover</button>
     <button data-tool="rect" title="Dibujar mueble arrastrando (M)">Mueble</button>
     <button data-tool="room" title="Editar la forma del cuarto (C)">Forma del cuarto</button>
-    <button data-tool="line" title="Dibujar una línea límite (L)">Línea límite</button>
+    <button data-tool="line" title="Dibujar un límite recto o curvo (L)">Límite</button>
     <button data-tool="half" title="Marcar azulejos a medias para tener un punto de anclaje extra (H)">Medio azulejo</button>
   </div>
   <div class="group">
@@ -81,7 +81,7 @@
     <button id="redo" title="Rehacer (Ctrl+Y)">Rehacer</button>
   </div>
   <div class="group">
-    <label class="chk"><input type="checkbox" id="snap" checked> Imán a cuadrícula</label>
+    <label class="chk"><input type="checkbox" id="snap" checked> Imán</label>
     <button id="fit" title="Ajustar vista al cuarto">Ajustar vista</button>
   </div>
   <div class="group">
@@ -128,7 +128,7 @@ function defaultState() {
   return {
     cell: 10,                         // cm por cuadro pequeño
     room: [{x:0,y:0},{x:400,y:0},{x:400,y:350},{x:0,y:350}],
-    lines: [],                        // líneas límite {id,x1,y1,x2,y2}
+    lines: [],                        // límites {id,x1,y1,x2,y2, cx,cy opcional = curva}
     halves: {},                       // azulejos a medias: "col,fila" -> 1 vertical, 2 horizontal, 3 ambas
     items: [
       {id: uid(), name: 'Cama', x: 20, y: 20, w: 140, h: 190, color: COLORS[2]},
@@ -227,10 +227,43 @@ function segHitsRect(a, b, r) {
   const m = { x: a.x + dx * (t0 + t1) / 2, y: a.y + dy * (t0 + t1) / 2 };
   return m.x > x0 + 0.01 && m.x < x1 - 0.01 && m.y > y0 + 0.01 && m.y < y1 - 0.01;
 }
+// Límites: recta o curva cuadrática (punto de control cx, cy).
+function isCurve(l) { return l.cx != null && l.cy != null; }
+function curvePts(l, n = 24) {
+  if (!isCurve(l)) return [{ x: l.x1, y: l.y1 }, { x: l.x2, y: l.y2 }];
+  const pts = [];
+  for (let i = 0; i <= n; i++) { const t = i / n, u = 1 - t; pts.push({ x: u * u * l.x1 + 2 * u * t * l.cx + t * t * l.x2, y: u * u * l.y1 + 2 * u * t * l.cy + t * t * l.y2 }); }
+  return pts;
+}
+function curveMid(l) { return isCurve(l) ? { x: (l.x1 + 2 * l.cx + l.x2) / 4, y: (l.y1 + 2 * l.cy + l.y2) / 4 } : { x: (l.x1 + l.x2) / 2, y: (l.y1 + l.y2) / 2 }; }
+function curveD(l) { return `M${l.x1} ${l.y1} ` + (isCurve(l) ? `Q${l.cx} ${l.cy} ${l.x2} ${l.y2}` : `L${l.x2} ${l.y2}`); }
+function curveLen(l) { const p = curvePts(l, 48); let s = 0; for (let i = 1; i < p.length; i++) s += Math.hypot(p[i].x - p[i - 1].x, p[i].y - p[i - 1].y); return s; }
+function curveHitsRect(l, r) { const p = curvePts(l); for (let i = 1; i < p.length; i++) if (segHitsRect(p[i - 1], p[i], r)) return true; return false; }
+// Segmentos de paredes y límites, para que el imán pegue los muebles a ellos.
+function wallSegs() {
+  const segs = [], room = state.room;
+  for (let i = 0; i < room.length; i++) segs.push([room[i], room[(i + 1) % room.length]]);
+  for (const l of state.lines) { const p = curvePts(l); for (let i = 1; i < p.length; i++) segs.push([p[i - 1], p[i]]); }
+  return segs;
+}
+// Ajuste de un mueble: cuadrícula y, si hay una pared o límite cerca, pegarlo a ella.
+function snapItem(r, alt) {
+  const g = snapRect(r, alt);
+  if (!snapOn() || alt) return g;
+  const T = 14 / view.zoom, corners = [];
+  for (const fx of [0, 1]) for (const fy of [0, 1]) corners.push({ x: r.x + r.w * fx, y: r.y + r.h * fy });
+  let wx = null, wy = null;
+  for (const [a, b] of wallSegs()) for (const c of corners) {
+    if (Math.abs(b.y - a.y) > 1e-9) { const t = (c.y - a.y) / (b.y - a.y); if (t >= -1e-9 && t <= 1 + 1e-9) { const d = a.x + t * (b.x - a.x) - c.x; if (Math.abs(d) < T && (wx === null || Math.abs(d) < Math.abs(wx))) wx = d; } }
+    if (Math.abs(b.x - a.x) > 1e-9) { const t = (c.x - a.x) / (b.x - a.x); if (t >= -1e-9 && t <= 1 + 1e-9) { const d = a.y + t * (b.y - a.y) - c.y; if (Math.abs(d) < T && (wy === null || Math.abs(d) < Math.abs(wy))) wy = d; } }
+  }
+  return { x: wx !== null ? r.x + wx : g.x, y: wy !== null ? r.y + wy : g.y };
+}
+function snapItemPt(p, alt) { return snapItem({ x: p.x, y: p.y, w: 0, h: 0 }, alt); }
 function rectsOverlap(a, b) { return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h; }
 function polyArea(poly) { let s = 0; for (let i = 0; i < poly.length; i++) { const a = poly[i], b = poly[(i + 1) % poly.length]; s += a.x * b.y - b.x * a.y; } return Math.abs(s) / 2; }
 
-// Problemas de cada mueble: fuera del cuarto, cruza línea límite, choca con otro.
+// Problemas de cada mueble: fuera del cuarto, cruza un límite, choca con otro.
 function problems() {
   const res = {};
   const room = state.room;
@@ -242,7 +275,7 @@ function problems() {
       if (!out) for (let i = 0; i < room.length && !out; i++) if (segHitsRect(room[i], room[(i + 1) % room.length], it)) out = true;
       if (out) msgs.push('se sale del cuarto');
     }
-    if (state.lines.some(l => segHitsRect({x:l.x1,y:l.y1}, {x:l.x2,y:l.y2}, it))) msgs.push('cruza una línea límite');
+    if (state.lines.some(l => curveHitsRect(l, it))) msgs.push('cruza un límite');
     const hits = state.items.filter(o => o !== it && rectsOverlap(it, o)).map(o => o.name || 'otro mueble');
     if (hits.length) msgs.push('choca con ' + hits.join(', '));
     if (msgs.length) res[it.id] = msgs;
@@ -341,17 +374,19 @@ function render() {
     }
   }
 
-  // Líneas límite
+  // Límites
   for (const l of state.lines) {
     const g = el('g', {}, world);
     const isSel = sel && sel.type === 'line' && sel.id === l.id;
-    el('line', { x1: l.x1, y1: l.y1, x2: l.x2, y2: l.y2, class: 'limit' + (isSel ? ' sel' : ''), 'stroke-width': px(3), 'stroke-dasharray': `${px(10)} ${px(5)}` }, g);
-    const hit = el('line', { x1: l.x1, y1: l.y1, x2: l.x2, y2: l.y2, class: 'hit', 'stroke-width': px(14) }, g);
+    const d = curveD(l), mid = curveMid(l);
+    el('path', { d, fill: 'none', class: 'limit' + (isSel ? ' sel' : ''), 'stroke-width': px(3), 'stroke-dasharray': `${px(10)} ${px(5)}` }, g);
+    const hit = el('path', { d, class: 'hit', 'stroke-width': px(14) }, g);
     hit.dataset.line = l.id; hit.style.cursor = tool === 'select' ? 'move' : '';
-    const len = Math.hypot(l.x2 - l.x1, l.y2 - l.y1);
-    const t = el('text', { x: (l.x1 + l.x2) / 2, y: (l.y1 + l.y2) / 2 - px(8), 'font-size': px(11), 'text-anchor': 'middle', fill: '#b33' }, g);
-    t.textContent = fmtLen(len); t.style.pointerEvents = 'none';
+    const t = el('text', { x: mid.x, y: mid.y - px(10), 'font-size': px(11), 'text-anchor': 'middle', fill: '#b33' }, g);
+    t.textContent = fmtLen(curveLen(l)); t.style.pointerEvents = 'none';
     if (isSel && tool === 'select') {
+      const hm = el('rect', { x: mid.x - px(5), y: mid.y - px(5), width: px(10), height: px(10), class: 'handle', 'stroke-width': px(1.5), transform: `rotate(45 ${mid.x} ${mid.y})` }, g);
+      hm.dataset.lineEnd = 'mid'; hm.style.cursor = 'grab';
       for (const [k, x, y] of [['p1', l.x1, l.y1], ['p2', l.x2, l.y2]]) {
         const h = el('circle', { cx: x, cy: y, r: px(6), class: 'handle' }, g);
         h.dataset.lineEnd = k; h.style.cursor = 'crosshair';
@@ -413,7 +448,7 @@ function updateHint() {
       ? 'Haz clic para poner cada esquina. Clic en el punto azul (o Enter) para cerrar la forma. Esc cancela. Mantén Shift para líneas rectas.'
       : 'Arrastra las esquinas para cambiar la forma. Clic sobre una pared agrega una esquina; doble clic o clic derecho en una esquina la borra.',
     half: 'Haz clic en un azulejo para marcarlo a medias: 1 clic = mitad vertical, 2 = mitad horizontal, 3 = ambas, 4 = quitar. El imán también se pegará a esa línea central, solo en ese azulejo.',
-    line: 'Arrastra para dibujar una línea límite (por ejemplo, la puerta o hasta dónde puedes usar). Shift = recta horizontal/vertical.',
+    line: 'Arrastra para dibujar un límite (por ejemplo, la puerta o hasta dónde puedes usar). Shift = recto horizontal/vertical. Para curvarlo, selecciónalo con Mover y arrastra el punto del centro.',
   };
   if (!flashing) hintEl.textContent = H[tool];
 }
@@ -436,8 +471,8 @@ function renderSide() {
       <div class="btns"><button id="pRot">Girar</button><button id="pDup">Duplicar</button><button id="pFront">Al frente</button><button id="pDel" class="danger">Borrar</button></div>
       ${probs[s.id] ? `<div class="warn">Aviso: ${probs[s.id].map(esc).join('; ')}</div>` : ''}`;
   } else if (s && sel.type === 'line') {
-    h += `<h2>Línea límite</h2><p class="muted">Largo: ${fmtLen(Math.hypot(s.x2 - s.x1, s.y2 - s.y1))}. Arrastra sus extremos para ajustarla.</p>
-      <div class="btns"><button id="lDel" class="danger">Borrar línea</button></div>`;
+    h += `<h2>Límite</h2><p class="muted">Largo: ${fmtLen(curveLen(s))}. Arrastra sus extremos para ajustarlo y el punto del centro para curvarlo.</p>
+      <div class="btns">${isCurve(s) ? '<button id="lStraight">Hacer recto</button>' : ''}<button id="lDel" class="danger">Borrar límite</button></div>`;
   }
   h += `<h2>Cuarto</h2>
     <p class="muted">Área: <b>${(polyArea(state.room) / 10000).toFixed(2)} m²</b> · ${state.room.length} esquinas</p>
@@ -451,7 +486,7 @@ function renderSide() {
   if (!state.items.length) h += '<p class="muted">Usa la herramienta “Mueble” para dibujar uno.</p>';
   const nh = Object.keys(state.halves).length;
   if (nh) h += `<h2>Azulejos a medias (${nh})</h2><div class="btns"><button id="hClear" class="danger">Quitar todos</button></div>`;
-  if (state.lines.length) h += `<h2>Líneas límite (${state.lines.length})</h2><div class="btns"><button id="lClear" class="danger">Borrar todas</button></div>`;
+  if (state.lines.length) h += `<h2>Límites (${state.lines.length})</h2><div class="btns"><button id="lClear" class="danger">Borrar todos</button></div>`;
   h += `<h2>Todo</h2><div class="btns"><button id="reset" class="danger">Empezar de cero</button></div>
     <p class="muted">Se guarda solo en este navegador. Usa “Exportar” para tener una copia.</p>`;
   side.innerHTML = h;
@@ -476,7 +511,7 @@ function bindSide(s) {
     on('pRot', 'click', rotateSel); on('pDup', 'click', duplicateSel); on('pDel', 'click', deleteSel);
     on('pFront', 'click', () => { snapshot(); state.items = state.items.filter(i => i !== s).concat(s); commit(); });
   }
-  if (s && sel.type === 'line') on('lDel', 'click', deleteSel);
+  if (s && sel.type === 'line') { on('lDel', 'click', deleteSel); on('lStraight', 'click', () => { snapshot(); delete s.cx; delete s.cy; commit(); }); }
   on('rRect', 'click', () => {
     const w = +$('rW').value, hh = +$('rH').value; if (!(w > 0 && hh > 0)) return;
     snapshot(); state.room = [{x:0,y:0},{x:w,y:0},{x:w,y:hh},{x:0,y:hh}]; commit(); fitView();
@@ -496,7 +531,7 @@ function bindSide(s) {
 function rotateSel() {
   const s = findSel(); if (!s || sel.type !== 'item') return;
   snapshot(); const cx = s.x + s.w / 2, cy = s.y + s.h / 2;
-  [s.w, s.h] = [s.h, s.w]; Object.assign(s, snapRect({ x: cx - s.w / 2, y: cy - s.h / 2, w: s.w, h: s.h })); commit();
+  [s.w, s.h] = [s.h, s.w]; Object.assign(s, snapItem({ x: cx - s.w / 2, y: cy - s.h / 2, w: s.w, h: s.h })); commit();
 }
 function duplicateSel() {
   const s = findSel(); if (!s || sel.type !== 'item') return;
@@ -548,8 +583,7 @@ svg.addEventListener('pointerdown', e => {
     if (t.dataset.lineEnd) { snapshot(); drag = { kind: 'lineEnd', end: t.dataset.lineEnd, l: findSel() }; return; }
     if (t.dataset.item) {
       sel = { type: 'item', id: t.dataset.item }; const it = findSel(); snapshot();
-      drag = { kind: 'move', it, dx: p.x - it.x, dy: p.y - it.y, moved: false }; render(); renderSide();
-      if (dbl) focusName();
+      drag = { kind: 'move', it, dx: p.x - it.x, dy: p.y - it.y, moved: false, rename: dbl }; render(); renderSide();
       return;
     }
     if (t.dataset.line) {
@@ -561,7 +595,7 @@ svg.addEventListener('pointerdown', e => {
     return;
   }
   if (tool === 'rect') {
-    const a = snapPt(p, alt);
+    const a = snapItemPt(p, alt);
     drag = { kind: 'newRect', a, r: null }; return;
   }
   if (tool === 'half') {
@@ -631,12 +665,12 @@ svg.addEventListener('pointermove', e => {
     case 'pan':
       view.ox = drag.ox + e.clientX - drag.sx; view.oy = drag.oy + e.clientY - drag.sy; render(); return;
     case 'move': {
-      const it = drag.it; Object.assign(it, snapRect({ x: p.x - drag.dx, y: p.y - drag.dy, w: it.w, h: it.h }, alt)); drag.moved = true; render(); return;
+      const it = drag.it; Object.assign(it, snapItem({ x: p.x - drag.dx, y: p.y - drag.dy, w: it.w, h: it.h }, alt)); drag.moved = true; render(); return;
     }
     case 'resize': {
       const o = drag.orig, it = drag.it, h = drag.h, min = Math.max(1, state.cell);
       let x0 = o.x, y0 = o.y, x1 = o.x + o.w, y1 = o.y + o.h;
-      const { x: sx, y: sy } = snapPt(p, alt);
+      const { x: sx, y: sy } = snapItemPt(p, alt);
       if (h.includes('w')) x0 = Math.min(sx, x1 - min);
       if (h.includes('e')) x1 = Math.max(sx, x0 + min);
       if (h.includes('n')) y0 = Math.min(sy, y1 - min);
@@ -645,19 +679,25 @@ svg.addEventListener('pointermove', e => {
     }
     case 'moveLine': {
       const o = drag.orig, l = drag.l, q1 = snapPt({ x: o.x1 + p.x - drag.start.x, y: o.y1 + p.y - drag.start.y }, alt), dx = q1.x - o.x1, dy = q1.y - o.y1;
-      l.x1 = o.x1 + dx; l.x2 = o.x2 + dx; l.y1 = o.y1 + dy; l.y2 = o.y2 + dy; drag.moved = true; render(); return;
+      l.x1 = o.x1 + dx; l.x2 = o.x2 + dx; l.y1 = o.y1 + dy; l.y2 = o.y2 + dy;
+      if (isCurve(o)) { l.cx = o.cx + dx; l.cy = o.cy + dy; }
+      drag.moved = true; render(); return;
     }
     case 'lineEnd': {
       const l = drag.l, other = drag.end === 'p1' ? { x: l.x2, y: l.y2 } : { x: l.x1, y: l.y1 };
       let q = snapPt(p, alt); if (e.shiftKey) q = ortho(other, q);
-      if (drag.end === 'p1') { l.x1 = q.x; l.y1 = q.y; } else { l.x2 = q.x; l.y2 = q.y; }
+      if (drag.end === 'mid') {
+        const m = alt ? p : snapPt(p, alt), sx = (l.x1 + l.x2) / 2, sy = (l.y1 + l.y2) / 2;
+        if (Math.hypot(m.x - sx, m.y - sy) * view.zoom < 4) { delete l.cx; delete l.cy; }   // casi recto: recto
+        else { l.cx = 2 * m.x - sx; l.cy = 2 * m.y - sy; }
+      } else if (drag.end === 'p1') { l.x1 = q.x; l.y1 = q.y; } else { l.x2 = q.x; l.y2 = q.y; }
       render(); return;
     }
     case 'vtx': {
       state.room[drag.i] = snapPt(p, alt); render(); return;
     }
     case 'newRect': {
-      const b = snapPt(p, alt), a = drag.a;
+      const b = snapItemPt(p, alt), a = drag.a;
       drag.r = { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(b.x - a.x), h: Math.abs(b.y - a.y) }; render(); return;
     }
     case 'newLine': {
@@ -691,6 +731,7 @@ svg.addEventListener('pointerup', e => {
   }
   if ((d.kind === 'move' || d.kind === 'moveLine') && !d.moved) undoStack.pop();
   if (d.kind !== 'pan') commit();
+  if (d.rename && !d.moved) focusName();   // doble clic sobre un mueble: renombrar
 });
 svg.addEventListener('pointerleave', () => { if (hover) { hover = null; if (!drag) render(); } });
 svg.addEventListener('contextmenu', e => e.preventDefault());
